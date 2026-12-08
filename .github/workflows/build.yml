@@ -1,0 +1,56 @@
+name: Build iOS IPA
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'Notes/**'
+      - 'project.yml'
+      - '.github/workflows/build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate app icon
+        run: |
+          python3 - <<'PY'
+          import pathlib, struct, zlib, json
+          folder = pathlib.Path('Notes/Assets.xcassets/AppIcon.appiconset')
+          folder.mkdir(parents=True, exist_ok=True)
+          (folder.parent/'Contents.json').write_text(json.dumps({'info':{'author':'xcode','version':1}}))
+          (folder/'Contents.json').write_text(json.dumps({'images':[{'filename':'icon.png','idiom':'universal','platform':'ios','size':'1024x1024'}],'info':{'author':'xcode','version':1}}))
+          n=1024
+          rows=[]
+          for y in range(n):
+              row=bytearray([0])
+              for x in range(n):
+                  c=(255, 188-y*60//n, 48-y*20//n)
+                  if 245<=x<779 and 170<=y<854: c=(255,252,240)
+                  if 310<=x<714 and any(a<=y<a+20 for a in (355,465,575,685)): c=(224,175,88)
+                  row.extend(c)
+              rows.append(row)
+          def chunk(t,d):
+              return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+          (folder/'icon.png').write_bytes(b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',n,n,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(b''.join(rows)))+chunk(b'IEND',b''))
+          PY
+      - name: Generate Xcode project
+        run: |
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Build unsigned iOS app
+        run: |
+          xcodebuild -project HumamNotes.xcodeproj -scheme HumamNotes -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/HumamNotes.app Payload/
+          zip -qry HumamNotes.ipa Payload
+          unzip -t HumamNotes.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HumamNotes-IPA
+          path: HumamNotes.ipa
+          if-no-files-found: error
